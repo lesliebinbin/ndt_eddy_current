@@ -1,0 +1,4 @@
+kind: causal
+database: outputs/database/absolute
+max_epochs: 100
+horizon: 4

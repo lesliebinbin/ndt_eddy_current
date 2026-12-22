@@ -1,0 +1,7 @@
+# Paths are relative to the project root.
+model: configs/mae/baseline.yaml
+data_yaml: outputs/data.yml
+database: outputs/database/absolute
+max_epochs: 50
+seed: 42
+num_workers: 0

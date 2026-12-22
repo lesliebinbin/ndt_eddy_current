@@ -1,0 +1,10 @@
+# Independent of outputs/data.yml's split seed and model initialization.
+mask_seed: 42
+mask_ratio: 0.5
+patch_size: 8
+channels: 8
+encoder_dim: 128
+encoder_depth: 4
+decoder_dim: 64
+decoder_depth: 2
+heads: 4

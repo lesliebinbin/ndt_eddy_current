@@ -1,0 +1,7 @@
+latent_dim: 16
+decoder_type: conv
+decoder_dim: 64
+beta: 0.0
+encoder_lr_scale: 0.1
+recon_loss: mse
+weight_decay: 0.0

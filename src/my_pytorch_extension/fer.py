@@ -1,0 +1,71 @@
+"""Experimental reader for the four supplied F308 acquisitions."""
+from pathlib import Path
+import re
+import struct
+from typing import NamedTuple
+
+import numpy as np
+
+FRAME = np.dtype([('flag', 'u1'), ('pairs', '<i2', (6, 2))])
+
+
+class Tube(NamedTuple):
+    name: str
+    pull: int
+    start: int
+    end: int
+    timestamp: str
+    first_block: int
+
+
+def read_fer(path):
+    """Return channel labels, tube metadata and structured frames keyed by record ID."""
+    data = Path(path).read_bytes()
+    if not data.startswith(b'F308    0'):
+        raise ValueError('Unsupported FER signature')
+    offset, = struct.unpack_from('<I', data, 9)
+    previous = number = 0
+    tubes, signals, labels = {}, {}, []
+    while offset:
+        number += 1
+        tag, back, start, nxt, first, last, rid = struct.unpack_from('<8s6I', data, offset)
+        if back != previous or not offset < start <= (nxt or len(data)) <= len(data):
+            raise ValueError(f'Bad block links at {offset}')
+        if tag == b'USRDEFDB':
+            payload = data[start:nxt]
+            for match in re.finditer(rb'\x01\x00....[AC]\d\d-\d\d\x00', payload, re.S):
+                fields = struct.unpack_from('<I16s16x3i12x17s29xI', payload, match.start()+2)
+                key, name, pull, left, right, stamp, pointer = fields
+                if key in tubes:
+                    raise ValueError(f'Duplicate record {key}')
+                tubes[key] = Tube(name.rstrip(b'\0').decode(), pull, left, right,
+                                  stamp.rstrip(b'\0').decode(), pointer)
+            for match in re.finditer(rb'\x04\x00....(?:Abs[12]|Diff A1_A2)\x00', payload, re.S):
+                index, name, hz = struct.unpack_from('<I16s8xf', payload, match.start()+2)
+                if index != len(labels)+1:
+                    raise ValueError('Unexpected channel order')
+                labels.append(f'{name.rstrip(bytes(1)).decode()} {hz:g} Hz')
+        elif tag == b'F308CHAN':
+            count = last - first + 1
+            stop = start + count * FRAME.itemsize
+            if start-offset != 262 or count <= 0 or stop > len(data) or (nxt and stop != nxt):
+                raise ValueError(f'Invalid sample extent in block {number}')
+            if not nxt and not data.startswith((b'JOBDETLS', b'VIEWDEF '), stop):
+                raise ValueError('Unrecognized trailer')
+            if rid not in tubes or (first == 0 and tubes[rid].first_block != number):
+                raise ValueError(f'Invalid tube reference in block {number}')
+            if first != len(signals.get(rid, ())):
+                raise ValueError(f'Discontinuous samples for {rid}')
+            frames = np.frombuffer(data, FRAME, count, start)
+            signals[rid] = np.concatenate([signals[rid], frames]) if first else frames
+        else:
+            raise ValueError(f'Unknown block {tag!r}')
+        previous, offset = offset, nxt
+    if len(labels) != 6 or not signals:
+        raise ValueError('Expected six channels and at least one recording')
+    for key, tube in tubes.items():
+        if bool(tube.first_block) != (key in signals):
+            raise ValueError(f'Inconsistent pointer for {key}')
+        if key in signals and not 0 <= tube.start <= tube.end < len(signals[key]):
+            raise ValueError(f'Invalid gate for {key}')
+    return labels, tubes, signals

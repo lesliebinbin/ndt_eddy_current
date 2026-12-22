@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "my-pytorch-extension"
+version = "0.1.0"
+description = "A mise and uv managed PyTorch CUDA extension project"
+readme = { file = "README.org", content-type = "text/plain" }
+requires-python = ">=3.12"
+authors = [{ name = "Your Name" }]
+dependencies = [
+  "numpy",
+  "h5py",
+  "torch",
+  "torchaudio",
+  "torchvision",
+  "gradio>=6.34.0",
+  "plotly>=7.2.0",
+  "mlpack>=4.8.0",
+  "lancedb>=0.42.1",
+  "pyarrow>=26",
+  "einops>=0.8.2",
+  "pytorch-lightning>=2.6.6",
+  "pyyaml>=6.0.5",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/my_pytorch_extension", "src/dataset", "src/fers", "src/models"]

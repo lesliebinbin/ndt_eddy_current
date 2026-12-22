@@ -1,0 +1,132 @@
+[tools]
+python = "3.12"
+uv = "latest"
+
+[tasks.setup]
+description = "Synchronize dependencies and generate clangd configuration"
+run = '''
+uv sync
+uv run python - <<'PY'
+import json
+import os
+import sysconfig
+from pathlib import Path
+
+from torch.utils.cpp_extension import CUDA_HOME, include_paths, library_paths
+
+flags = []
+
+# Python include headers from the current environment
+py_include = sysconfig.get_path("include")
+if py_include and Path(py_include).exists():
+    flags.append(f"-I{py_include}")
+    flags.append("--std=c++20")
+
+# PyTorch include and library paths
+flags.extend(f"-I{path}" for path in include_paths())
+flags.extend(f"-L{path}" for path in library_paths())
+
+# CUDA include paths and flags via CUDA_HOME
+cuda_home = CUDA_HOME or os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
+if not cuda_home and Path("/usr/local/cuda").exists():
+    cuda_home = "/usr/local/cuda"
+
+if cuda_home:
+    cuda_path = Path(cuda_home)
+    flags.append(f"--cuda-path={cuda_home}")
+    cuda_include = cuda_path / "include"
+    if cuda_include.exists():
+        flags.append(f"-I{cuda_include}")
+    cccl_include = cuda_include / "cccl"
+    if cccl_include.exists():
+        flags.append(f"-I{cccl_include}")
+
+flags.append("-std=c++20")
+
+lines = ["CompileFlags:", "  Add:"]
+lines.extend(f"    - {json.dumps(flag)}" for flag in flags)
+lines.extend(
+    [
+        "  Remove:",
+        '    - "-fno-exceptions"',
+        "",
+        "Diagnostics:",
+        "  ClangTidy:",
+        "    CheckOptions:",
+        '      readability-identifier-naming.FunctionCase: "camelBack"',
+        "",
+    ]
+)
+Path(".clangd").write_text("\n".join(lines) + "\n")
+PY
+'''
+
+[tasks.train]
+description = "Train a FER AE with PyTorch Lightning"
+usage = '''
+flag "--config <file>" required=#true
+flag "--lr <rate>" default="0.001"
+flag "--batch <size>" default="16"
+flag "--epochs <count>"
+flag "--gpus <ids>" default="0,1"
+flag "--dry-run"
+'''
+run = '''
+set -- --config "$usage_config" --lr "$usage_lr" --batch "$usage_batch" --gpus "$usage_gpus"
+if [ -n "${usage_epochs:-}" ]; then set -- "$@" --epochs "$usage_epochs"; fi
+if [ "${usage_dry_run:-false}" = true ]; then set -- "$@" --dry-run; fi
+exec uv run python -m models.train "$@"
+'''
+
+[tasks.fer_split]
+description = "Generate a seeded 3:1:1 FER data.yml"
+usage = '''
+flag "--project <name>" required=#true
+flag "--db <directory>" default="outputs/database/absolute"
+flag "--seed <number>" default="42"
+flag "--output <file>" default="outputs/data.yml"
+'''
+run = 'uv run python -m dataset.splits --project "$usage_project" --db "$usage_db" --seed "$usage_seed" --output "$usage_output"'
+
+[tasks.fer_to_lance_db]
+description = "Recursively import FER files into a LanceDB directory"
+usage = '''
+flag "--src <folder>" required=#true
+flag "--project <name>" required=#true
+flag "--output <directory>" required=#true
+'''
+run = 'uv run python -m src.fers.database --build --src "$usage_src" --project "$usage_project" --output "$usage_output"'
+
+[tasks.fers]
+description = "FER viewers and local LanceDB ingestion"
+usage = '''
+arg "<action>" { choices "vis" "db" }
+flag "--build"
+flag "--verify"
+flag "--stats"
+flag "--tree"
+flag "--input <folder>" default="data/raw"
+flag "--project <name>"
+flag "--output <directory>"
+flag "--vae"
+'''
+run = '''
+if [ "$usage_action" = db ]; then
+    set -- --input "$usage_input"
+    if [ -n "${usage_project:-}" ]; then set -- "$@" --project "$usage_project"; fi
+    if [ -n "${usage_output:-}" ]; then set -- "$@" --output "$usage_output"; fi
+    for action in ${usage_build:+build} ${usage_verify:+verify} ${usage_stats:+stats} ${usage_tree:+tree}; do
+        set -- "$@" "--$action"
+    done
+    exec uv run python -m src.fers.database "$@"
+fi
+exec uv run python -m src.gradios.fers.vae_vis
+'''
+
+[tasks.test]
+description = "Run the test suite"
+run = "uv run pytest"
+
+[tasks.check]
+description = "Run project checks"
+depends = ["test"]

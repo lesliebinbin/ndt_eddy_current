@@ -1,0 +1,9 @@
+kind: causal
+database: outputs/database/absolute
+data_yaml: outputs/data.yml
+seed: 42
+max_epochs: 100
+width: 128
+heads: 4
+depth: 4
+delta: 0.003

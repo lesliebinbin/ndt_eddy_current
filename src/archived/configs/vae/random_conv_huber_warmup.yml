@@ -1,0 +1,7 @@
+kind: vae
+model: configs/vae/random_conv_huber_warmup.yaml
+data_yaml: outputs/data.yml
+database: outputs/database/absolute
+max_epochs: 500
+seed: 42
+num_workers: 0

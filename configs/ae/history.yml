@@ -1,0 +1,8 @@
+kind: ae
+database: outputs/database/absolute
+max_epochs: 500
+history_scale: 97
+decoder_type: conv
+beta: 0.0
+recon_loss: huber
+huber_delta: 0.003

@@ -1,0 +1,7 @@
+kind: ae
+model: configs/ae/frequency_patch_conv_huber.yaml
+data_yaml: outputs/data.yml
+database: outputs/database/absolute
+max_epochs: 500
+seed: 42
+num_workers: 0

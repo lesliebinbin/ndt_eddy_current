@@ -1,0 +1,5 @@
+kind: vae
+database: outputs/database/absolute
+pretrained: outputs/mae/version_0/checkpoints/best-epoch=098-val_loss=0.00533.ckpt
+max_epochs: 100
+history_scale: 97

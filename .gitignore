@@ -1,0 +1,63 @@
+# Private inspection data and derived artifacts
+/data/
+/outputs/
+*.fer
+*.FER
+*.mdb
+*.MDB
+*.tls
+*.TLS
+*.h5
+*.hdf5
+*.npz
+*.npy
+*.lance/
+
+# Local model weights, including assets/auto_encoder.cpkt
+*.cpkt
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.onnx
+lightning_logs/
+wandb/
+*.log
+
+# Python environments and builds (keep uv.lock)
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.coverage
+.coverage.*
+htmlcov/
+
+# Native/CUDA builds and local tooling
+*.so
+*.o
+*.obj
+*.pyd
+compile_commands.json
+.clangd
+.cache/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Machine-specific configuration and secrets
+/opencode.json
+mise.local.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key

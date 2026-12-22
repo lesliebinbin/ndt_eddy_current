@@ -1,0 +1,9 @@
+# Changes to this file will be overwritten by Copier.
+_commit: 8c3de6c
+_src_path: git@github.com:lesliebinbin/mise-blueprints.git
+author_name: Your Name
+description: A mise and uv managed PyTorch CUDA extension project
+package_name: my_pytorch_extension
+project_name: My PyTorch Extension
+project_slug: my-pytorch-extension
+python_version: '3.12'

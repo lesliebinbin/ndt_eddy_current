@@ -1,0 +1,5 @@
+kind: causal
+database: outputs/database/absolute
+max_epochs: 100
+increment_scale: 97.0
+history_diff: true

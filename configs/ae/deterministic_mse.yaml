@@ -1,0 +1,7 @@
+latent_dim: 16
+decoder_dim: 64
+decoder_depth: 2
+beta: 0.0
+encoder_lr_scale: 0.1
+recon_loss: mse
+gradient_weight: 0.0

@@ -1,0 +1,8 @@
+kind: ae
+pretrained: outputs/mae/version_0/checkpoints/best-epoch=098-val_loss=0.00533.ckpt
+model: configs/ae/deterministic_conv.yaml
+data_yaml: outputs/data.yml
+database: outputs/database/absolute
+max_epochs: 100
+seed: 42
+num_workers: 0

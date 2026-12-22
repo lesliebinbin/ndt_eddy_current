@@ -1,0 +1,4 @@
+kind: mae
+database: outputs/database/absolute
+max_epochs: 100
+history_scale: 97
