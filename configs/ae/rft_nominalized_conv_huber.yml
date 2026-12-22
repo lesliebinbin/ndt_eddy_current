@@ -1,0 +1,8 @@
+kind: ae
+log_name: ae_normalized_rft
+model: configs/ae/rft_nominalized_conv_huber.yaml
+data_yaml: outputs/data.yml
+database: outputs/database/rft_v2
+max_epochs: 2000
+seed: 42
+num_workers: 0

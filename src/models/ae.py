@@ -4,7 +4,8 @@ from einops import rearrange
 from torch import nn
 from torch.nn import functional as F
 
-from fers.scaling import INT16_SCALE, normalize_int16, denormalize_int16
+from fers.scaling import (INT16_SCALE, MV_PER_COUNT, RFT_ABS_SCALE, RFT_DIFF_MV_SCALE,
+                          denormalize_int16, denormalize_rft, nominalize_rft, normalize_int16)
 from .layers import positions, transformer, increment_patches
 
 
@@ -14,9 +15,18 @@ class LitAE(pl.LightningModule):
                  encoder_lr_scale=.1, source_checkpoint=None, variational=False,
                  recon_loss="mse", huber_delta=.005, gradient_weight=0.,
                  weight_decay=0., decoder_type="transformer", kl_warmup_epochs=0,
-                 deterministic_warmup_epochs=0, tokenizer="patch", history_scale=None):
+                 deterministic_warmup_epochs=0, tokenizer="patch", history_scale=None,
+                 gate_only=False, mask_flagged=False, input_mode="int16",
+                 channel_modes=None):
         super().__init__()
         self.save_hyperparameters()
+        if input_mode not in ('int16', 'rft_nominalized'):
+            raise ValueError('Expected input_mode "int16" or "rft_nominalized"')
+        if channel_modes is None:
+            n_ch = channels // 2
+            self.channel_modes = tuple(['abs'] * min(n_ch, 4) + ['diff'] * max(0, n_ch - 4))
+        else:
+            self.channel_modes = tuple(channel_modes)
         if latent_dim < 1 or beta < 0 or encoder_lr_scale <= 0:
             raise ValueError('Invalid latent size, KL weight or encoder learning rate scale')
         if recon_loss not in ('mse', 'huber') or huber_delta <= 0 or gradient_weight < 0 or weight_decay < 0:
@@ -68,18 +78,50 @@ class LitAE(pl.LightningModule):
             self.decoder = nn.Sequential(*levels)
             self.head = nn.Conv1d(decoder_dim // 2, channels, 3, padding=1)
 
+    def _active_mask(self, batch):
+        mask = batch['valid']
+        if self.hparams.get('gate_only', False) and 'in_gate' in batch:
+            mask = mask & batch['in_gate']
+        if self.hparams.get('mask_flagged', False) and 'flags' in batch:
+            mask = mask & (batch['flags'] == 0)
+        return mask
+
+    def _rft_scales(self, device, dtype):
+        scales = [RFT_ABS_SCALE if m == 'abs' else RFT_DIFF_MV_SCALE for m in self.channel_modes]
+        return torch.tensor(scales, device=device, dtype=dtype).view(1, 1, -1, 1)
+
+    def _encode_target(self, batch, active):
+        if self.hparams.get('input_mode', 'int16') == 'rft_nominalized':
+            xy = rearrange(batch['x'].float(), 'b (c p) t -> b t c p', p=2)
+            nom = batch['nominal_xy'].to(device=xy.device, dtype=xy.dtype)
+            rft = nominalize_rft(xy, nom, self.channel_modes, mv_per_count=MV_PER_COUNT)
+            scaled = rft / self._rft_scales(xy.device, xy.dtype)
+            target = rearrange(scaled, 'b t c p -> b (c p) t')
+            return target.masked_fill(~active[:, None], 0)
+        return normalize_int16(batch['x'].float().masked_fill(~active[:, None], 0))
+
+    def _decode_reconstruction(self, pred, batch, valid):
+        if self.hparams.get('input_mode', 'int16') == 'rft_nominalized':
+            pred_rft = rearrange(pred, 'b (c p) t -> b t c p', p=2) * self._rft_scales(pred.device, pred.dtype)
+            nom = batch['nominal_xy'].to(device=pred.device, dtype=pred.dtype)
+            raw_xy = denormalize_rft(pred_rft, nom, self.channel_modes, mv_per_count=MV_PER_COUNT)
+            raw = rearrange(raw_xy, 'b t c p -> b (c p) t')
+            return raw.masked_fill(~valid[:, None], 0)
+        return denormalize_int16(pred).masked_fill(~valid[:, None], 0)
+
     def forward(self, batch):
         valid, p = batch['valid'], self.patch_size
-        target = normalize_int16(batch['x'].float().masked_fill(~valid[:, None], 0))
+        active = self._active_mask(batch)
+        target = self._encode_target(batch, active)
         length = target.size(-1)
         pad = (0, -length % p)
-        present = F.pad(valid, pad).unfold(1, p, p).any(-1)
+        present = F.pad(active, pad).unfold(1, p, p).any(-1)
         padded = F.pad(target, pad)
         if self.tokenizer == 'patch':
             patches = rearrange(padded, 'b c (n p) -> b n (p c)', p=p)
             tokens = self.embed(patches)
             if self.hparams.history_scale is not None:
-                delta = increment_patches(target, valid, p, self.hparams.history_scale)
+                delta = increment_patches(target, active, p, self.hparams.history_scale)
                 tokens = tokens + F.linear(delta, self.diff_weight)
             features = self.encoder(tokens + positions(tokens), src_key_padding_mask=~present)
         elif self.tokenizer == 'channel_patch':
@@ -114,31 +156,34 @@ class LitAE(pl.LightningModule):
             decoded = decoded.transpose(1, 2)
             pred = self.head(self.decoder(decoded))[:, :, :length]
         error = (pred - target)
-        mse = error.square().mean(1)[valid].mean()
+        has_active = active.any()
+        mse = error.square().mean(1)[active].mean() if has_active else pred.sum() * 0
         if self.hparams.recon_loss == 'mse':
             recon = mse
         else:
-            recon = F.huber_loss(pred, target, reduction='none', delta=self.hparams.huber_delta).mean(1)[valid].mean()
+            recon = (F.huber_loss(pred, target, reduction='none', delta=self.hparams.huber_delta)
+                     .mean(1)[active].mean() if has_active else pred.sum() * 0)
         delta = self.hparams.huber_delta
-        adjacent = valid[:, 1:] & valid[:, :-1]
+        adjacent = active[:, 1:] & active[:, :-1]
         grad = (pred.diff(dim=-1) - target.diff(dim=-1)).abs()
         if self.hparams.recon_loss == 'huber':
             grad = torch.where(grad <= delta, .5 * grad.square() / delta, grad - .5 * delta)
         grad_loss = grad.mean(1)[adjacent].mean() if adjacent.any() else pred.sum() * 0
         loss = recon + self.hparams.gradient_weight * grad_loss
         return dict(loss=loss, recon=recon, gradient=grad_loss, mse=mse, present=present,
+                    active=active, target_norm=target, pred_norm=pred.masked_fill(~valid[:, None], 0),
                     mu=mu.masked_fill(~present[..., None], 0),
-                    reconstruction=denormalize_int16(pred).masked_fill(~valid[:, None], 0))
+                    reconstruction=self._decode_reconstruction(pred, batch, valid))
 
     def _step(self, batch, stage):
         out = self(batch)
         metrics = {'loss': out['loss'], 'recon': out['recon'],
                    'gradient': out['gradient'],
                    'mse_raw': out['mse'] * INT16_SCALE**2}
+        count = int(out['active'].sum())
         for key, value in metrics.items():
-            count = batch['valid']
             self.log(f'{stage}_{key}', value, on_epoch=True, on_step=False,
-                     batch_size=int(count.sum()), sync_dist=True)
+                     batch_size=max(count, 1), sync_dist=True)
         return out['loss']
 
     def training_step(self, batch, batch_idx):

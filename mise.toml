@@ -94,8 +94,9 @@ usage = '''
 flag "--src <folder>" required=#true
 flag "--project <name>" required=#true
 flag "--output <directory>" required=#true
+flag "--schema <version>" default="absolute"
 '''
-run = 'uv run python -m src.fers.database --build --src "$usage_src" --project "$usage_project" --output "$usage_output"'
+run = 'uv run python -m src.fers.database --build --src "$usage_src" --project "$usage_project" --output "$usage_output" --schema "$usage_schema"'
 
 [tasks.fers]
 description = "FER viewers and local LanceDB ingestion"
@@ -108,17 +109,26 @@ flag "--tree"
 flag "--input <folder>" default="data/raw"
 flag "--project <name>"
 flag "--output <directory>"
+flag "--schema <version>" default="absolute"
+flag "--basic"
+flag "--clustering"
 flag "--vae"
 '''
 run = '''
 if [ "$usage_action" = db ]; then
-    set -- --input "$usage_input"
+    set -- --input "$usage_input" --schema "$usage_schema"
     if [ -n "${usage_project:-}" ]; then set -- "$@" --project "$usage_project"; fi
     if [ -n "${usage_output:-}" ]; then set -- "$@" --output "$usage_output"; fi
     for action in ${usage_build:+build} ${usage_verify:+verify} ${usage_stats:+stats} ${usage_tree:+tree}; do
         set -- "$@" "--$action"
     done
     exec uv run python -m src.fers.database "$@"
+fi
+if [ "${usage_basic:-false}" = true ]; then
+    exec uv run python -m src.gradios.fers.basic_vis
+fi
+if [ "${usage_clustering:-false}" = true ]; then
+    exec uv run python -m src.gradios.fers.clustering_vis
 fi
 exec uv run python -m src.gradios.fers.vae_vis
 '''

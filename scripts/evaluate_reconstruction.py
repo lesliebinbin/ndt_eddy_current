@@ -28,6 +28,10 @@ def evaluate(model, loader, device):
         'sq_all': 0., 'sq_unflagged': 0., 'sq_flagged': 0.,
         'patches': 0, 'patch_sq': 0., 'baseline_patch_sq': 0.,
         'adjacent': 0, 'diff_sq': 0., 'target_diff_sq': 0.,
+        'in_gate_frames': 0, 'in_gate_flagged': 0,
+        'in_gate_sq_all': 0., 'in_gate_sq_unflagged': 0., 'in_gate_sq_flagged': 0.,
+        'in_gate_patches': 0, 'in_gate_patch_sq': 0., 'in_gate_baseline_patch_sq': 0.,
+        'in_gate_adjacent': 0, 'in_gate_diff_sq': 0., 'in_gate_target_diff_sq': 0.,
         'pulls': len(loader.dataset),
     }
     mu_n = 0
@@ -38,7 +42,11 @@ def evaluate(model, loader, device):
             x = batch['x'].to(device)
             valid = batch['valid'].to(device)
             flags = batch['flags'].to(device)
-            out = model({'x': x, 'valid': valid})
+            in_gate = batch['in_gate'].to(device) if 'in_gate' in batch else valid
+            model_in = {'x': x, 'valid': valid, 'in_gate': in_gate, 'flags': flags}
+            if 'nominal_xy' in batch:
+                model_in['nominal_xy'] = batch['nominal_xy'].to(device)
+            out = model(model_in)
             pred, target = out['reconstruction'], x
             err2 = (pred - target).square()
             b, c, t = err2.shape
@@ -52,6 +60,14 @@ def evaluate(model, loader, device):
             totals['sq_unflagged'] += float((err2 * clean[:, None]).sum())
             totals['sq_flagged'] += float((err2 * flagged[:, None]).sum())
 
+            ig_clean = in_gate & (flags == 0)
+            ig_flagged = in_gate & (flags != 0)
+            totals['in_gate_frames'] += int(in_gate.sum())
+            totals['in_gate_flagged'] += int(ig_flagged.sum())
+            totals['in_gate_sq_all'] += float((err2 * in_gate[:, None]).sum())
+            totals['in_gate_sq_unflagged'] += float((err2 * ig_clean[:, None]).sum())
+            totals['in_gate_sq_flagged'] += float((err2 * ig_flagged[:, None]).sum())
+
             # Consecutive-frame prediction error on unflagged adjacent frames.
             adjacent = (valid[:, 1:] & valid[:, :-1]
                         & (flags[:, 1:] == 0) & (flags[:, :-1] == 0))
@@ -62,18 +78,31 @@ def evaluate(model, loader, device):
             totals['diff_sq'] += float((diff_err.square() * adjacent[:, None]).sum())
             totals['target_diff_sq'] += float((target_diff.square() * adjacent[:, None]).sum())
 
+            ig_adj = (in_gate[:, 1:] & in_gate[:, :-1]
+                      & (flags[:, 1:] == 0) & (flags[:, :-1] == 0))
+            totals['in_gate_adjacent'] += int(ig_adj.sum())
+            totals['in_gate_diff_sq'] += float((diff_err.square() * ig_adj[:, None]).sum())
+            totals['in_gate_target_diff_sq'] += float((target_diff.square() * ig_adj[:, None]).sum())
+
             # Complete unflagged patches: every frame valid and unflagged.
             pad = (-t) % p
             n = (t + pad) // p
-            complete = (F.pad(clean.float(), (0, pad)).view(b, n, p).bool().all(-1))
+            err2_pad = F.pad(err2, (0, pad)).view(b, c, n, p)
+            patch_mse = err2_pad.mean(dim=(1, 3))
+            target_pad = F.pad(target, (0, pad)).view(b, c, n, p)
+            baseline_mse = (target_pad - target_pad.mean(dim=-1, keepdim=True)).square().mean(dim=(1, 3))
+
+            complete = F.pad(clean.float(), (0, pad)).view(b, n, p).bool().all(-1)
             if complete.any():
-                err2_pad = F.pad(err2, (0, pad)).view(b, c, n, p)
-                patch_mse = err2_pad.mean(dim=(1, 3))
-                target_pad = F.pad(target, (0, pad)).view(b, c, n, p)
-                baseline_mse = (target_pad - target_pad.mean(dim=-1, keepdim=True)).square().mean(dim=(1, 3))
                 totals['patches'] += int(complete.sum())
                 totals['patch_sq'] += float(patch_mse[complete].sum())
                 totals['baseline_patch_sq'] += float(baseline_mse[complete].sum())
+
+            ig_complete = F.pad(ig_clean.float(), (0, pad)).view(b, n, p).bool().all(-1)
+            if ig_complete.any():
+                totals['in_gate_patches'] += int(ig_complete.sum())
+                totals['in_gate_patch_sq'] += float(patch_mse[ig_complete].sum())
+                totals['in_gate_baseline_patch_sq'] += float(baseline_mse[ig_complete].sum())
 
             present = out['present']
             mu = out['mu'][present]
@@ -92,6 +121,8 @@ def evaluate(model, loader, device):
     result = {
         'checkpoint': model.hparams.get('source_checkpoint'),
         'tokenizer': model.hparams.get('tokenizer', 'patch'),
+        'gate_only': bool(model.hparams.get('gate_only', False)),
+        'mask_flagged': bool(model.hparams.get('mask_flagged', False)),
         'pulls': totals['pulls'],
         'frames': totals['frames'],
         'flagged_frame_fraction': totals['flagged_frames'] / totals['frames'],
@@ -105,6 +136,15 @@ def evaluate(model, loader, device):
         'adjacent_unflagged_pairs': totals['adjacent'],
         'consecutive_diff_rmse': rmse(totals['diff_sq'], totals['adjacent'] * model.channels),
         'original_consecutive_diff_rmse': rmse(totals['target_diff_sq'], totals['adjacent'] * model.channels),
+        'in_gate_frames': totals['in_gate_frames'],
+        'in_gate_flagged_frames': totals['in_gate_flagged'],
+        'in_gate_rmse_all': rmse(totals['in_gate_sq_all'], totals['in_gate_frames'] * model.channels),
+        'in_gate_rmse_unflagged': rmse(totals['in_gate_sq_unflagged'], (totals['in_gate_frames'] - totals['in_gate_flagged']) * model.channels),
+        'in_gate_rmse_flagged': rmse(totals['in_gate_sq_flagged'], totals['in_gate_flagged'] * model.channels),
+        'in_gate_complete_unflagged_patches': totals['in_gate_patches'],
+        'in_gate_patch_rmse': rmse(totals['in_gate_patch_sq'], totals['in_gate_patches']),
+        'in_gate_patch_mean_baseline_rmse': rmse(totals['in_gate_baseline_patch_sq'], totals['in_gate_patches']),
+        'in_gate_consecutive_diff_rmse': rmse(totals['in_gate_diff_sq'], totals['in_gate_adjacent'] * model.channels),
         'latent_std_mean': float(latent_std.mean()) if latent_std is not None else float('nan'),
         'latent_std_by_dim': latent_std.tolist() if latent_std is not None else [],
         'latent_active_dims': int((latent_std > .01).sum()) if latent_std is not None else 0,

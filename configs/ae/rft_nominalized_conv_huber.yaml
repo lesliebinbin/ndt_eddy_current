@@ -1,0 +1,14 @@
+channels: 12
+latent_dim: 16
+decoder_type: conv
+decoder_dim: 64
+beta: 0.0
+encoder_lr_scale: 0.1
+recon_loss: huber
+huber_delta: 1.0
+gradient_weight: 0.0
+weight_decay: 0.0
+gate_only: true
+mask_flagged: true
+input_mode: rft_nominalized
+channel_modes: [abs, abs, abs, abs, diff, diff]
