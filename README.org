@@ -1,22 +1,75 @@
-#+title: My PyTorch Extension
+#+title: NDT Eddy Current / Remote Field Testing (RFT)
 
-A mise and uv managed PyTorch CUDA extension project
+Data ingestion, interactive inspection, and self-supervised PyTorch Lightning
+representation learning for Russell Ferroscope 308 / Adept Pro =.fer= remote
+field testing (RFT) tube inspections, managed with =mise= and =uv=.
 
 * Setup
 
-The setup task creates a machine-local =.clangd= configuration from the
-PyTorch include and library paths in the project's environment.
-
 #+begin_src shell
 mise install
-mise setup
+mise run setup
 #+end_src
 
-* Run the matrix-multiplication examples
+* Data Verification & LanceDB Archive
+
+Treat =data/= as a private read-only snapshot; all derived archives, splits,
+and checkpoints are written under =outputs/=.
 
 #+begin_src shell
-uv run python main.py
+# 1. Verify raw FER snapshot against HDF5 fixture (expected: 338 pulls, 166,853 frames)
+uv run --no-project --with numpy --with h5py python scripts/check_data.py
+
+# 2. Build & verify the v2 6-channel LanceDB archive (Abs1, Abs2, Diff A1_A2 @ 40/80 Hz
+#    + provenance, mV/count calibration, per-pull nominal z0, and VIEWDEF metadata)
+mise run fer_to_lance_db --schema v2 --src data/raw --project "RFT trial" --output outputs/database/rft_v2
+mise run fers db --verify --schema v2 --input data/raw --project "RFT trial" --output outputs/database/rft_v2
+mise run fers db --stats --output outputs/database/rft_v2
+
+# 3. Generate deterministic per-tube 3:1:1 train/valid/test splits
+mise run fer_split --project "RFT trial" --db outputs/database/rft_v2 --seed 42 --output outputs/data.yml
 #+end_src
 
-The CUDA learning examples are sourced unchanged from
-[[https://github.com/gau-nernst/learn-cuda/tree/main/02a_matmul_simt][gau-nernst/learn-cuda's matrix-multiplication lesson]].
+* Interactive Viewers (Gradio)
+
+All viewers support =Exclude Outliers (out-of-gate & flag ≠ 0)= to focus on
+clean in-tube measurements between Adept Pro's sample gates (=start..end=).
+
+#+begin_src shell
+mise run fers vis               # AE reconstruction & latent μ inspector
+mise run fers vis --basic       # Signal viewer (RFT Nominalized, Cartesian mV, Polar, PCA)
+mise run fers vis --clustering  # Per-pull mlpack DBSCAN / K-Means clustering
+#+end_src
+
+* Autoencoder Backbone Training & Evaluation
+
+Pretrained checkpoints under =assets/=:
+- =assets/ae_normalized_rft.cpkt=: 6-channel (=Abs1=, =Abs2=, =Diff A1_A2= @ 40/80 Hz)
+  RFT-nominalized Conv1D/Huber AE trained with gate + saturation-flag masking
+  (best validation in-gate unflagged RMSE =141.63= on Abs / =131.02= across all 6 channels).
+- =assets/auto_encoder.cpkt=: earlier 4-channel raw =int16= baseline AE.
+
+#+begin_src shell
+# Train the 6-channel RFT-nominalized AE with early stopping
+uv run python -m models.train \
+  --config configs/ae/rft_nominalized_conv_huber.yml \
+  --gpus 0 --batch 16 --lr 0.001 --epochs 2000 --patience 30
+
+# Evaluate a checkpoint on the held-out validation split
+uv run python scripts/evaluate_reconstruction.py \
+  --checkpoint assets/ae_normalized_rft.cpkt \
+  --database outputs/database/rft_v2 \
+  --split valid
+#+end_src
+
+* Tests & References
+
+#+begin_src shell
+mise run test
+#+end_src
+
+- [[file:references/fer.md][FER format, VIEWDEF calibration & RFT physics notes]]
+- [[file:references/lancedb.md][Local LanceDB v2 & legacy archive guide]]
+- [[file:references/magnifi.md][Eddyfi Magnifi interoperability notes]]
+- [[file:src/dataset/README.md][PyTorch & Lightning datasets]]
+- [[file:src/models/README.md][AE architecture & CLI]] · [[file:configs/ae/README.md][AE ablation notes]]
