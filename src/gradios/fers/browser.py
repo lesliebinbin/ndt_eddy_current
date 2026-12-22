@@ -15,17 +15,17 @@ import lancedb
 import numpy as np
 from dataset.splits import read_manifest
 
-from src.fers.database import ROOT, display_name, namespace_id, labeled_rows
+from src.fers.database import ROOT, ROOT_V2, display_name, namespace_id, labeled_rows
 
 
-from fers.scaling import normalize_int16 as normalized
+from fers.scaling import MV_PER_COUNT, normalize_int16 as normalized
 
 
 def format_xy(pair):
     return f'({pair[0]:.6f}, {pair[1]:.6f})'
 
 
-def read_pulls(table, allowed, keys=None):
+def read_pulls(table, allowed, keys=None, meta=None):
     pulls = {}
     channels = []
     rows = table.search().where('recorded = true').limit(None).to_arrow()
@@ -41,6 +41,19 @@ def read_pulls(table, allowed, keys=None):
         pulls[name] = frames
         if keys is not None:
             keys[name] = (row['source'], row['record_id'], row['start'], row['end'])
+        if meta is not None:
+            meta[name] = {
+                'start': row['start'],
+                'end': row['end'],
+                'modality': row.get('modality', 'RFT'),
+                'vendor': row.get('vendor', 'Russell NDE Systems'),
+                'instrument': row.get('instrument', 'Ferroscope 308'),
+                'mv_per_count': row.get('mv_per_count') or MV_PER_COUNT,
+                'channel_modes': row.get('channel_modes') or [
+                    'diff' if c.lower().startswith('diff') else 'abs' for c in channels
+                ],
+                'pull_nominal_xy': row.get('pull_nominal_xy') or None,
+            }
     return channels, pulls
 
 
@@ -51,11 +64,12 @@ def folders():
     return sorted(str(p.parent) for p in Path('outputs').rglob('__manifest') if p.is_dir())
 
 
-def navigate(path, *selected, with_keys=False, split='valid'):
+def navigate(path, *selected, with_keys=False, with_meta=False, split='valid'):
     depth = len(selected)
     ns = [namespace_id(value) if value else None for value in selected]
     children, channels, pulls = [], [], {}
     keys = {} if with_keys else None
+    meta = {} if with_meta else None
     message = 'Choose a database folder' if not path else 'Choose the next namespace'
     if split not in ('valid', 'test'):
         message = 'Choose Validation or Test.'
@@ -75,7 +89,7 @@ def navigate(path, *selected, with_keys=False, split='valid'):
                 if allowed & excluded:
                     raise ValueError('Ambiguous split')
                 error = 'Cannot read the selected scan.'
-                channels, pulls = read_pulls(db.open_table('fer', namespace_path=ns), allowed, keys)
+                channels, pulls = read_pulls(db.open_table('fer', namespace_path=ns), allowed, keys, meta)
                 message = f'{split} · {len(pulls)} matching pulls'
             else:
                 children = [display_name(key) for key in sorted(db.list_namespaces(ns))
@@ -89,6 +103,8 @@ def navigate(path, *selected, with_keys=False, split='valid'):
     if with_keys:
         data = (channels, pulls, {k: (*selected, *v[:2]) for k, v in keys.items()},
                 {k: v[2:] for k, v in keys.items()})
+    elif with_meta:
+        data = (channels, pulls, meta)
     else:
         data = (channels, pulls)
     return (*updates, data if pulls else None,
@@ -97,11 +113,13 @@ def navigate(path, *selected, with_keys=False, split='valid'):
             gr.update(visible=bool(pulls)))
 
 
-def browser(*, with_keys=False, channel_label='X/Y channel · normalized [-1, 1]'):
+def browser(*, with_keys=False, with_meta=False, default_root=None,
+            channel_label='X/Y channel · normalized [-1, 1]'):
     state = gr.State()
     choices = folders()
-    default = str(ROOT) if str(ROOT) in choices else None
-    initial = navigate(default)
+    preferred = str(default_root) if default_root is not None else str(ROOT)
+    default = preferred if preferred in choices else (str(ROOT) if str(ROOT) in choices else None)
+    initial = navigate(default, with_keys=with_keys, with_meta=with_meta)
     with gr.Row():
         path = gr.Dropdown(choices, label='LanceDB folder · select or enter a local path',
                            value=default, allow_custom_value=True, interactive=True, scale=4)
@@ -119,7 +137,7 @@ def browser(*, with_keys=False, channel_label='X/Y channel · normalized [-1, 1]
             channel = gr.Dropdown([], label=channel_label, interactive=True)
     controls = [path, *levels]
     def browse(split, path, *selected):
-        return navigate(path, *selected, with_keys=with_keys, split=split)
+        return navigate(path, *selected, with_keys=with_keys, with_meta=with_meta, split=split)
 
     for depth, component in enumerate(controls[:-1]):
         trigger = component.change if depth == 0 else component.input

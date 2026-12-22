@@ -51,15 +51,24 @@ class FerDataset(Dataset):
 
 
 def collate_pulls(samples):
-    """Right-pad to the longest pull. valid=True includes flagged frames."""
+    """Right-pad to the longest pull. valid=True includes flagged frames; in_gate marks [start, end]."""
     lengths = torch.tensor([s['length'] for s in samples])
     x = pad_sequence([s['x'].T for s in samples], batch_first=True)
     flags = pad_sequence([s['flags'] for s in samples], batch_first=True)
-    return {
+    steps = torch.arange(x.size(1))
+    valid = steps < lengths[:, None]
+    starts = torch.tensor([s.get('start', 0) for s in samples])
+    ends = torch.tensor([s.get('end', s['length'] - 1) for s in samples])
+    in_gate = valid & (steps >= starts[:, None]) & (steps <= ends[:, None])
+    out = {
         'x': x.transpose(1, 2).contiguous(),
         'flags': flags,
         'lengths': lengths,
-        'valid': torch.arange(x.size(1)) < lengths[:, None],
+        'valid': valid,
+        'in_gate': in_gate,
         'metadata': [{k: v for k, v in s.items() if k not in ('x', 'flags', 'length')}
                      for s in samples],
     }
+    if samples and 'pull_nominal_xy' in samples[0] and samples[0]['pull_nominal_xy']:
+        out['nominal_xy'] = torch.tensor([s['pull_nominal_xy'] for s in samples], dtype=torch.float32)
+    return out

@@ -1,0 +1,11 @@
+latent_dim: 16
+decoder_type: conv
+decoder_dim: 64
+beta: 0.0
+encoder_lr_scale: 0.1
+recon_loss: huber
+huber_delta: 0.003
+gradient_weight: 0.0
+weight_decay: 0.0
+gate_only: true
+mask_flagged: true

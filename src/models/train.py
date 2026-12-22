@@ -6,7 +6,7 @@ from pathlib import Path
 import pytorch_lightning as pl
 import torch
 import yaml
-from pytorch_lightning.callbacks import ModelCheckpoint
+from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
 from pytorch_lightning.loggers import CSVLogger
 
 from dataset import FerDataModule
@@ -38,6 +38,8 @@ def main(argv=None):
     parser.add_argument('--batch', type=int, default=16, help='Pulls per GPU')
     parser.add_argument('--epochs', type=int, help='Override max_epochs from YAML')
     parser.add_argument('--gpus', type=gpu_ids, default='0,1')
+    parser.add_argument('--resume', type=Path, help='Resume training from a Lightning checkpoint')
+    parser.add_argument('--patience', type=int, help='Stop after this many epochs without val_loss improvement')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
     if args.batch < 1 or not math.isfinite(args.lr) or args.lr <= 0:
@@ -47,6 +49,7 @@ def main(argv=None):
 
     config = read_yaml(args.config)
     kind = config.pop('kind', 'ae')
+    log_name = config.pop('log_name', kind)
     if kind != 'ae' or 'pretrained' in config:
         parser.error('Expected AE config without MAE transfer')
     seed = config.pop('seed', 42)
@@ -90,10 +93,15 @@ def main(argv=None):
 
     checkpoint = ModelCheckpoint(monitor='val_loss', mode='min', save_top_k=1,
                                  save_last=True, filename='best-{epoch:03d}-{val_loss:.5f}')
+    callbacks = [checkpoint]
+    if args.patience is not None:
+        if args.patience < 1:
+            parser.error('Patience must be positive')
+        callbacks.append(EarlyStopping(monitor='val_loss', mode='min', patience=args.patience))
     trainer = pl.Trainer(accelerator='gpu', devices=args.gpus, strategy=strategy,
                          max_epochs=epochs, default_root_dir='outputs', log_every_n_steps=1,
-                         logger=CSVLogger('outputs', name=kind), callbacks=[checkpoint])
-    trainer.fit(model, datamodule=dm)
+                         logger=CSVLogger('outputs', name=log_name), callbacks=callbacks)
+    trainer.fit(model, datamodule=dm, ckpt_path=str(args.resume) if args.resume else None)
 
 
 if __name__ == '__main__':
